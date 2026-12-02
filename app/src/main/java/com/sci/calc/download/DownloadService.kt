@@ -20,7 +20,6 @@ import com.sci.calc.security.CryptoManager
 import com.sci.calc.vault.Storage
 import java.io.BufferedOutputStream
 import java.net.URLDecoder
-import java.util.concurrent.Executors
 
 /**
  * Runs downloads in the background. Notifications use neutral wording and open
@@ -28,7 +27,17 @@ import java.util.concurrent.Executors
  */
 class DownloadService : Service() {
 
-    private val pool = Executors.newFixedThreadPool(2)
+    // Size follows the "Downloads at the same time" setting; extra downloads wait in the queue.
+    private val pool = java.util.concurrent.ThreadPoolExecutor(
+        2, 2, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.LinkedBlockingQueue()
+    )
+
+    private fun applyParallelSetting() {
+        val n = Prefs(this).maxDownloads
+        if (n == pool.maximumPoolSize) return
+        if (n > pool.maximumPoolSize) { pool.maximumPoolSize = n; pool.corePoolSize = n }
+        else { pool.corePoolSize = n; pool.maximumPoolSize = n }
+    }
     private val scheduled = java.util.Collections.synchronizedSet(HashSet<Long>())
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
     private val listener: () -> Unit = { updateNotification() }
@@ -52,6 +61,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getLongExtra(EXTRA_ID, -1) ?: -1
         val task = DownloadRegistry.find(id)
+        applyParallelSetting()
         // Start it unless this exact download is already scheduled or running.
         if (task != null && scheduled.add(task.id)) {
             task.status = Status.QUEUED; task.cancelRequested = false; task.pauseRequested = false; task.error = null

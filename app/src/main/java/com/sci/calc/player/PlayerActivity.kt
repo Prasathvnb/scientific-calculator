@@ -1,11 +1,28 @@
 package com.sci.calc.player
 
+import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.core.view.WindowCompat
@@ -14,69 +31,399 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.sci.calc.data.Db
 import com.sci.calc.security.SecureActivity
 import com.sci.calc.vault.Storage
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Built-in media player (Media3 / ExoPlayer). Plays encrypted locked-folder files
- * without decrypting them to storage, normal files, and online streams (MP4, HLS, DASH).
- * Controls include seek, playback speed, subtitle/audio track selection and rotate.
+ * Built-in media player (Media3 / ExoPlayer) with MX Player-style gestures:
+ *  - swipe left / right: rewind / forward
+ *  - swipe up / down on the left half: brightness; on the right half: volume
+ *  - double-tap left / right: −10 s / +10 s; double-tap centre: play / pause
+ *  - long-press: 2× speed while held
+ *  - pinch: zoom to fill / fit
+ *  - buttons: screen fit (Fit / Crop / Stretch / 16:9-style fill), rotation, screen lock
+ * Plays encrypted locked-folder files without decrypting them to storage, normal files
+ * and online streams. Remembers where you stopped each video.
  */
 @OptIn(UnstableApi::class)
 class PlayerActivity : SecureActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var view: PlayerView
+    private lateinit var indicator: LinearLayout
+    private lateinit var indicatorText: TextView
+    private lateinit var indicatorBar: ProgressBar
+    private lateinit var topBar: LinearLayout
+    private lateinit var titleView: TextView
+    private lateinit var fitBtn: TextView
+    private lateinit var rotateBtn: TextView
+    private lateinit var lockBtn: TextView
+    private lateinit var unlockBtn: TextView
+    private val audio by lazy { getSystemService(AudioManager::class.java) }
+    private val ui = Handler(Looper.getMainLooper())
+
+    private var locked = false
+    private var fitMode = 0          // 0 Fit, 1 Crop, 2 Stretch
+    private var rotateMode = 0       // 0 Auto (by video), 1 Landscape, 2 Portrait, 3 Sensor
+    private var resumeKey: String? = null
+    private var holdingSpeed = false
+
+    private val prefs by lazy { getSharedPreferences("player", Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        fitMode = prefs.getInt("fit", 0)
+
         view = PlayerView(this).apply {
             setShowNextButton(false); setShowPreviousButton(false)
             setShowSubtitleButton(true)
-            setFullscreenButtonClickListener { full ->
-                requestedOrientation = if (full) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
+            setShowFastForwardButton(true); setShowRewindButton(true)
+            controllerShowTimeoutMs = 3500
             keepScreenOn = true
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
+                if (!locked && ::topBar.isInitialized) topBar.visibility = v
+            })
+            setFullscreenButtonClickListener { full ->
+                rotateMode = if (full) 1 else 0
+                applyRotation()
+            }
         }
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(0xFF000000.toInt())
-            addView(view)
-        })
+
+        val root = GestureFrame(this)
+        root.setBackgroundColor(Color.BLACK)
+        root.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        buildOverlay(root)
+        setContentView(root)
+
         WindowCompat.getInsetsController(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
-        play(savedInstanceState?.getLong("pos") ?: 0L)
+        applyFit(announce = false)
+        play(savedInstanceState?.getLong("pos") ?: -1L)
     }
 
-    private fun play(startAt: Long) {
+    // ------------------------------------------------------------------ overlay UI
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun pill(): GradientDrawable = GradientDrawable().apply {
+        cornerRadius = dp(18).toFloat(); setColor(0xAA000000.toInt())
+    }
+
+    private fun barButton(label: String, click: () -> Unit) = TextView(this).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        textSize = 13f
+        background = pill()
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setOnClickListener { click(); view.showController() }
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { marginStart = dp(8) }
+    }
+
+    private fun buildOverlay(root: FrameLayout) {
+        // Centre indicator for seek / brightness / volume.
+        indicator = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = pill()
+            setPadding(dp(22), dp(14), dp(22), dp(14))
+            visibility = View.GONE
+        }
+        indicatorText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 22f; gravity = Gravity.CENTER }
+        indicatorBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        indicator.addView(indicatorText)
+        indicator.addView(indicatorBar, LinearLayout.LayoutParams(dp(160), dp(6)).apply { topMargin = dp(10) })
+        root.addView(indicator, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+
+        // Top bar: title + Fit / Rotate / Lock (shown with the controls).
+        topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setBackgroundColor(0x66000000)
+            visibility = View.GONE
+        }
+        titleView = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 15f; maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        topBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        fitBtn = barButton("Fit") { fitMode = (fitMode + 1) % 3; prefs.edit().putInt("fit", fitMode).apply(); applyFit(true) }
+        rotateBtn = barButton("⟳ Auto") { rotateMode = (rotateMode + 1) % 4; applyRotation() }
+        lockBtn = barButton("🔒 Lock") { setLocked(true) }
+        topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn)
+        root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+
+        // Unlock button (only while locked, appears on tap).
+        unlockBtn = TextView(this).apply {
+            text = "🔓 Tap to unlock"
+            setTextColor(Color.WHITE); textSize = 14f
+            background = pill()
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            visibility = View.GONE
+            setOnClickListener { setLocked(false) }
+        }
+        root.addView(unlockBtn, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START).apply { setMargins(dp(20), dp(24), 0, 0) })
+    }
+
+    private fun showIndicator(text: String, percent: Int?) {
+        indicatorText.text = text
+        indicatorBar.visibility = if (percent == null) View.GONE else View.VISIBLE
+        percent?.let { indicatorBar.progress = it.coerceIn(0, 100) }
+        indicator.visibility = View.VISIBLE
+        ui.removeCallbacks(hideIndicator)
+    }
+
+    private val hideIndicator = Runnable { indicator.visibility = View.GONE }
+    private fun hideIndicatorSoon() { ui.removeCallbacks(hideIndicator); ui.postDelayed(hideIndicator, 600) }
+
+    private fun applyFit(announce: Boolean) {
+        val (mode, label) = when (fitMode) {
+            1 -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Crop"
+            2 -> AspectRatioFrameLayout.RESIZE_MODE_FILL to "Stretch"
+            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit"
+        }
+        view.resizeMode = mode
+        fitBtn.text = "▣ $label"
+        if (announce) { showIndicator(label, null); hideIndicatorSoon() }
+    }
+
+    private fun applyRotation() {
+        val vs = player?.videoSize
+        val landscapeVideo = vs != null && vs.width > 0 && vs.width >= vs.height
+        requestedOrientation = when (rotateMode) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            3 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            else -> if (landscapeVideo) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        }
+        rotateBtn.text = when (rotateMode) { 1 -> "⟳ Landscape"; 2 -> "⟳ Portrait"; 3 -> "⟳ Sensor"; else -> "⟳ Auto" }
+    }
+
+    private fun setLocked(lock: Boolean) {
+        locked = lock
+        view.useController = !lock
+        topBar.visibility = View.GONE
+        unlockBtn.visibility = if (lock) View.VISIBLE else View.GONE
+        if (lock) {
+            view.hideController()
+            ui.postDelayed({ if (locked) unlockBtn.visibility = View.GONE }, 2500)
+        } else view.showController()
+    }
+
+    // ------------------------------------------------------------------ gesture actions
+
+    private fun seekBy(ms: Long) {
+        val p = player ?: return
+        val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = (p.currentPosition + ms).coerceIn(0, dur)
+        p.seekTo(target)
+        showIndicator((if (ms >= 0) "⏩ +" else "⏪ −") + "${abs(ms) / 1000}s\n${fmt(target)}", percentOf(target))
+        hideIndicatorSoon()
+    }
+
+    private fun percentOf(pos: Long): Int? {
+        val d = player?.duration ?: return null
+        return if (d > 0) (pos * 100 / d).toInt() else null
+    }
+
+    private fun currentBrightness(): Float {
+        val b = window.attributes.screenBrightness
+        if (b >= 0) return b
+        return runCatching { Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f }.getOrDefault(0.5f)
+    }
+
+    private fun setBrightness(v: Float) {
+        val lp = window.attributes
+        lp.screenBrightness = v.coerceIn(0.01f, 1f)
+        window.attributes = lp
+        val pct = (lp.screenBrightness * 100).roundToInt()
+        showIndicator("☀ $pct%", pct)
+    }
+
+    private fun setVolume(v: Int) {
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val nv = v.coerceIn(0, max)
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0)
+        showIndicator((if (nv == 0) "🔇 " else "🔊 ") + "$nv / $max", nv * 100 / max)
+    }
+
+    private fun fmt(ms: Long): String {
+        val s = ms / 1000
+        val h = s / 3600; val m = (s % 3600) / 60; val sec = s % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
+    }
+
+    /**
+     * Wraps the player and turns drags into seek / brightness / volume, while plain taps
+     * still reach the player's own buttons and seek bar.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private inner class GestureFrame(ctx: Context) : FrameLayout(ctx) {
+        private val slop = ViewConfiguration.get(ctx).scaledTouchSlop * 2
+        private var downX = 0f
+        private var downY = 0f
+        private var mode = 0                 // 0 none, 1 seek, 2 brightness, 3 volume
+        private var startPos = 0L
+        private var seekTarget = 0L
+        private var startBrightness = 0f
+        private var startVolume = 0
+        private var ignore = false
+        private var lastTapSide = 0
+
+        private val taps = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (locked) return false
+                val third = width / 3f
+                when {
+                    e.x < third -> seekBy(-10_000)
+                    e.x > width - third -> seekBy(10_000)
+                    else -> player?.let { if (it.isPlaying) it.pause() else it.play() }
+                }
+                lastTapSide = if (e.x < third) -1 else if (e.x > width - third) 1 else 0
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                if (locked || mode != 0 || ignore) return
+                val p = player ?: return
+                if (!p.isPlaying) return
+                holdingSpeed = true
+                p.playbackParameters = PlaybackParameters(2f)
+                showIndicator("⏩ 2× speed", null)
+            }
+        })
+
+        private val pinch = ScaleGestureDetector(ctx, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            private var total = 1f
+            override fun onScaleBegin(d: ScaleGestureDetector): Boolean { total = 1f; return true }
+            override fun onScale(d: ScaleGestureDetector): Boolean { total *= d.scaleFactor; return true }
+            override fun onScaleEnd(d: ScaleGestureDetector) {
+                if (locked) return
+                if (total > 1.1f && fitMode != 1) { fitMode = 1; applyFit(true) }
+                else if (total < 0.9f && fitMode != 0) { fitMode = 0; applyFit(true) }
+            }
+        })
+
+        override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+            if (locked) {
+                if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                    unlockBtn.visibility = View.VISIBLE
+                    ui.postDelayed({ if (locked) unlockBtn.visibility = View.GONE }, 2500)
+                }
+                // Let only the unlock button receive touches.
+                val r = android.graphics.Rect()
+                unlockBtn.getHitRect(r)
+                return if (unlockBtn.visibility == View.VISIBLE && r.contains(ev.x.toInt(), ev.y.toInt()))
+                    super.dispatchTouchEvent(ev) else true
+            }
+
+            taps.onTouchEvent(ev)
+            pinch.onTouchEvent(ev)
+
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = ev.x; downY = ev.y; mode = 0
+                    // Leave the edges for system back gestures, and the bottom for the seek bar.
+                    val edge = dp(28)
+                    val bottomControls = view.isControllerFullyVisible && ev.y > height - dp(110)
+                    val topControls = topBar.visibility == View.VISIBLE && ev.y < topBar.height
+                    ignore = ev.x < edge || ev.x > width - edge || bottomControls || topControls
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> ignore = true
+                MotionEvent.ACTION_MOVE -> if (!ignore && !holdingSpeed) {
+                    val dx = ev.x - downX
+                    val dy = ev.y - downY
+                    if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
+                        mode = if (abs(dx) > abs(dy)) 1 else if (downX < width / 2f) 2 else 3
+                        startPos = player?.currentPosition ?: 0
+                        seekTarget = startPos
+                        startBrightness = currentBrightness()
+                        startVolume = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        // Take the gesture away from the player's own views.
+                        val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
+                        super.dispatchTouchEvent(cancel); cancel.recycle()
+                        view.hideController()
+                    }
+                    when (mode) {
+                        1 -> {
+                            val dur = player?.duration?.takeIf { it > 0 } ?: 0L
+                            // Full screen width ≈ 2 minutes (less for short videos).
+                            val span = if (dur > 0) minOf(120_000L, maxOf(20_000L, dur / 2)) else 120_000L
+                            val delta = (dx / width * span).toLong()
+                            seekTarget = (startPos + delta).coerceIn(0, if (dur > 0) dur else Long.MAX_VALUE)
+                            val diff = seekTarget - startPos
+                            showIndicator((if (diff >= 0) "⏩ +" else "⏪ −") + fmt(abs(diff)) + "\n" + fmt(seekTarget) +
+                                (if (dur > 0) " / " + fmt(dur) else ""), percentOf(seekTarget))
+                        }
+                        2 -> setBrightness(startBrightness - dy / (height * 0.8f))
+                        3 -> {
+                            val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            setVolume(startVolume + (-dy / (height * 0.8f) * max).roundToInt())
+                        }
+                    }
+                    if (mode != 0) return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (holdingSpeed) {
+                        player?.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
+                        holdingSpeed = false
+                        hideIndicatorSoon()
+                        return true
+                    }
+                    if (mode != 0) {
+                        if (mode == 1) player?.seekTo(seekTarget)
+                        mode = 0
+                        hideIndicatorSoon()
+                        return true
+                    }
+                }
+            }
+            if (mode != 0) return true
+            return super.dispatchTouchEvent(ev)
+        }
+    }
+
+    // ------------------------------------------------------------------ playback
+
+    private fun play(savedPos: Long) {
         val fileId = intent.getLongExtra(EXTRA_FILE_ID, -1)
         val p: ExoPlayer
         if (fileId >= 0) {
             val f = Db.get(this).file(fileId) ?: run { finish(); return }
-            title = f.name
+            titleView.text = f.name
+            resumeKey = "file_$fileId"
             val uri = Storage.uriFor(f.location)
             p = if (f.encrypted) {
                 val factory = DataSource.Factory { EncryptedDataSource(this) }
-                ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build().also {
+                builder().setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build().also {
                     it.setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(uri)))
                 }
             } else {
-                ExoPlayer.Builder(this).build().also { it.setMediaItem(MediaItem.fromUri(uri)) }
+                builder().build().also { it.setMediaItem(MediaItem.fromUri(uri)) }
             }
         } else {
             val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
+            titleView.text = intent.getStringExtra(EXTRA_TITLE) ?: Uri.parse(url).lastPathSegment ?: "Video"
+            resumeKey = "url_" + url.substringBefore('?').hashCode()
             val headers = HashMap<String, String>()
             intent.getStringExtra(EXTRA_REFERER)?.let { headers["Referer"] = it }
             android.webkit.CookieManager.getInstance().getCookie(url)?.let { headers["Cookie"] = it }
@@ -91,19 +438,54 @@ class PlayerActivity : SecureActivity() {
                     lower.contains(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
                 }
             }.build()
-            p = ExoPlayer.Builder(this).setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+            p = builder().setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
             p.setMediaItem(item)
         }
         p.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 Toast.makeText(this@PlayerActivity, "Can't play: " + error.errorCodeName, Toast.LENGTH_LONG).show()
             }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (rotateMode == 0) applyRotation()
+            }
+
+            override fun onPlaybackParametersChanged(params: PlaybackParameters) {
+                // Remember a speed chosen in the player's settings (not the temporary 2× hold).
+                if (!holdingSpeed) prefs.edit().putFloat("speed", params.speed).apply()
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) resumeKey?.let { prefs.edit().remove(it).apply() }
+            }
         })
         view.player = p
+        p.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
         p.prepare()
-        if (startAt > 0) p.seekTo(startAt)
+
+        // Continue where you stopped last time.
+        val remembered = resumeKey?.let { prefs.getLong(it, 0L) } ?: 0L
+        val start = if (savedPos >= 0) savedPos else remembered
+        if (start > 5_000) {
+            p.seekTo(start)
+            if (savedPos < 0) Toast.makeText(this, "Resumed from " + fmt(start), Toast.LENGTH_SHORT).show()
+        }
         p.playWhenReady = true
         player = p
+        applyRotation()
+    }
+
+    private fun builder() = ExoPlayer.Builder(this)
+        .setSeekBackIncrementMs(10_000)
+        .setSeekForwardIncrementMs(10_000)
+
+    private fun savePosition() {
+        val p = player ?: return
+        val key = resumeKey ?: return
+        val pos = p.currentPosition
+        val dur = p.duration
+        if (dur > 0 && pos > dur - 10_000) prefs.edit().remove(key).apply()
+        else if (pos > 5_000) prefs.edit().putLong(key, pos).apply()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -113,10 +495,12 @@ class PlayerActivity : SecureActivity() {
 
     override fun onStop() {
         super.onStop()
+        savePosition()
         player?.pause()
     }
 
     override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
         player?.release()
         player = null
         super.onDestroy()

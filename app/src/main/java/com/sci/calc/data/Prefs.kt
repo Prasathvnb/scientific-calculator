@@ -19,6 +19,7 @@ class Prefs(ctx: Context) {
     val blockPopups get() = sp.getBoolean("block_popups", true)
     val encryptDownloads get() = sp.getBoolean("encrypt_downloads", true)
     val textZoom get() = sp.getString("text_zoom", "100")?.toIntOrNull() ?: 100
+    val maxDownloads get() = (sp.getString("max_downloads", "2")?.toIntOrNull() ?: 2).coerceIn(1, 5)
     val saveHistory get() = sp.getBoolean("save_history", true)
 
     var downloadTree: String?

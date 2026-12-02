@@ -127,6 +127,17 @@ class SettingsActivity : SecureActivity() {
                 refreshSummaries()
                 toast(if (Storage.hasMemoryCard(requireContext())) "Using memory card" else "No memory card found — using phone storage")
             }
+            // Apply a new "downloads at the same time" value to downloads already waiting.
+            findPreference<Preference>("max_downloads")?.setOnPreferenceChangeListener { _, _ ->
+                view?.post {
+                    if (com.sci.calc.download.DownloadRegistry.activeCount() > 0) {
+                        androidx.core.content.ContextCompat.startForegroundService(
+                            requireContext(), Intent(requireContext(), com.sci.calc.download.DownloadService::class.java)
+                        )
+                    }
+                }
+                true
+            }
             refreshSummaries()
         }
 

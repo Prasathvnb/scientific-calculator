@@ -39,6 +39,9 @@
     <PreferenceCategory app:title="Downloads" app:iconSpaceReserved="false">
         <SwitchPreferenceCompat app:key="encrypt_downloads" app:title="Lock (encrypt) downloads" app:iconSpaceReserved="false"
             app:defaultValue="true" app:summary="Files can only be opened inside this app" />
+        <ListPreference app:key="max_downloads" app:title="Downloads at the same time" app:iconSpaceReserved="false"
+            app:defaultValue="2" app:entries="@array/parallel" app:entryValues="@array/parallel"
+            app:useSimpleSummaryProvider="true" />
         <Preference app:key="download_folder" app:title="Download folder" app:iconSpaceReserved="false" />
         <Preference app:key="download_folder_reset" app:title="Use private app folder on memory card" app:iconSpaceReserved="false"
             app:summary="Recommended. Hidden from gallery and file managers. Note: removed if the app is uninstalled." />
