@@ -23,6 +23,7 @@ class DownloadsActivity : SecureActivity() {
 
     private lateinit var adapter: ArrayAdapter<DownloadTask>
     private lateinit var empty: TextView
+    private lateinit var list: ListView
     private val listener: () -> Unit = { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,9 +36,14 @@ class DownloadsActivity : SecureActivity() {
             text = "No downloads yet.\nFinished files are in the Locked folder."
             setPadding((24 * d).toInt(), (24 * d).toInt(), (24 * d).toInt(), (24 * d).toInt())
         }
-        val list = ListView(this)
+        list = ListView(this)
         root.addView(empty)
         root.addView(list, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(TextView(this).apply {
+            text = "Tip: long-press a cancelled or finished download to remove it. \"Clear\" removes them all."
+            textSize = 12f; alpha = 0.6f
+            setPadding((20 * d).toInt(), (8 * d).toInt(), (20 * d).toInt(), (12 * d).toInt())
+        })
         setContentView(root)
 
         adapter = object : ArrayAdapter<DownloadTask>(this, 0, ArrayList()) {
@@ -68,6 +74,11 @@ class DownloadsActivity : SecureActivity() {
             }
         }
         list.adapter = adapter
+        list.setOnItemLongClickListener { _, _, pos, _ ->
+            val t = adapter.getItem(pos)!!
+            if (t.status == Status.RUNNING || t.status == Status.QUEUED) false
+            else { DownloadRegistry.remove(t); true }
+        }
         list.setOnItemClickListener { _, _, pos, _ ->
             val t = adapter.getItem(pos)!!
             val opts = when (t.status) {
@@ -87,6 +98,11 @@ class DownloadsActivity : SecureActivity() {
                                 t.location = null; t.committed = 0; t.segmentsDone = 0; t.done = 0; t.bytes = 0
                                 t.status = Status.CANCELLED; DownloadRegistry.changed(true)
                             }
+                            // Offer to clear it from the list right away.
+                            com.google.android.material.snackbar.Snackbar
+                                .make(list, "Download cancelled", com.google.android.material.snackbar.Snackbar.LENGTH_LONG)
+                                .setAction("Remove from list") { DownloadRegistry.remove(t) }
+                                .show()
                         }.setNegativeButton("Keep", null).show()
                     "Resume", "Retry", "Restart" -> DownloadService.start(this, t)
                     "Open Locked folder" -> startActivity(Intent(this, VaultActivity::class.java))
@@ -120,8 +136,9 @@ class DownloadsActivity : SecureActivity() {
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, "Locked folder")
-        menu.add(0, 2, 0, "Clear finished")
+        // "Clear" sits directly in the top bar.
+        menu.add(0, 2, 0, "Clear").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
+        menu.add(0, 1, 1, "Locked folder")
         return true
     }
 
@@ -129,7 +146,11 @@ class DownloadsActivity : SecureActivity() {
         when (item.itemId) {
             android.R.id.home -> finish()
             1 -> startActivity(Intent(this, VaultActivity::class.java))
-            2 -> DownloadRegistry.clearFinished()
+            2 -> {
+                val n = DownloadRegistry.tasks.count { it.status == Status.DONE || it.status == Status.CANCELLED }
+                if (n == 0) android.widget.Toast.makeText(this, "Nothing to clear. Only cancelled and completed downloads are removed.", android.widget.Toast.LENGTH_SHORT).show()
+                else DownloadRegistry.clearFinished()
+            }
         }
         return true
     }
