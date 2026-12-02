@@ -29,7 +29,7 @@ class EncryptedDataSource(private val ctx: Context) : BaseDataSource(false) {
     private var uri: Uri? = null
     private var remaining = 0L
     private var opened = false
-    private var buffer = ByteArray(64 * 1024)
+    private var buffer = ByteArray(256 * 1024)
 
     override fun open(dataSpec: DataSpec): Long {
         uri = dataSpec.uri

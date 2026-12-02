@@ -69,5 +69,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.4.0")
     implementation("androidx.media3:media3-ui:1.4.0")
     implementation("androidx.media3:media3-datasource:1.4.0")
+    implementation("androidx.media3:media3-extractor:1.4.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

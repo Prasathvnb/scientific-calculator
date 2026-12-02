@@ -78,7 +78,7 @@ class PlayerActivity : SecureActivity() {
 
     private var locked = false
     private var fitMode = 0          // 0 Fit, 1 Crop, 2 Stretch
-    private var rotateMode = 0       // 0 Auto (by video), 1 Landscape, 2 Portrait, 3 Sensor
+    private var rotateMode = 0       // 0 Rotate with phone, 1 Landscape, 2 Portrait, 3 Auto (by video shape)
     private var resumeKey: String? = null
     private var holdingSpeed = false
 
@@ -88,6 +88,7 @@ class PlayerActivity : SecureActivity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         fitMode = prefs.getInt("fit", 0)
+        rotateMode = prefs.getInt("rotate", 0)
 
         view = PlayerView(this).apply {
             setShowNextButton(false); setShowPreviousButton(false)
@@ -100,7 +101,8 @@ class PlayerActivity : SecureActivity() {
             })
             setFullscreenButtonClickListener { full ->
                 rotateMode = if (full) 1 else 0
-                applyRotation()
+                prefs.edit().putInt("rotate", rotateMode).apply()
+                applyRotation(announce = true)
             }
         }
 
@@ -166,7 +168,11 @@ class PlayerActivity : SecureActivity() {
         }
         topBar.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         fitBtn = barButton("Fit") { fitMode = (fitMode + 1) % 3; prefs.edit().putInt("fit", fitMode).apply(); applyFit(true) }
-        rotateBtn = barButton("⟳ Auto") { rotateMode = (rotateMode + 1) % 4; applyRotation() }
+        rotateBtn = barButton("⟳ Rotate") {
+            rotateMode = (rotateMode + 1) % 4
+            prefs.edit().putInt("rotate", rotateMode).apply()
+            applyRotation(announce = true)
+        }
         lockBtn = barButton("🔒 Lock") { setLocked(true) }
         topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn)
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -206,16 +212,19 @@ class PlayerActivity : SecureActivity() {
         if (announce) { showIndicator(label, null); hideIndicatorSoon() }
     }
 
-    private fun applyRotation() {
+    private fun applyRotation(announce: Boolean = false) {
         val vs = player?.videoSize
-        val landscapeVideo = vs != null && vs.width > 0 && vs.width >= vs.height
+        val landscapeVideo = vs == null || vs.width == 0 || vs.width >= vs.height
         requestedOrientation = when (rotateMode) {
             1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            3 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
-            else -> if (landscapeVideo) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            3 -> if (landscapeVideo) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            // Follows the phone, respecting its auto-rotate setting: portrait and landscape both work.
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         }
-        rotateBtn.text = when (rotateMode) { 1 -> "⟳ Landscape"; 2 -> "⟳ Portrait"; 3 -> "⟳ Sensor"; else -> "⟳ Auto" }
+        val label = when (rotateMode) { 1 -> "Landscape"; 2 -> "Portrait"; 3 -> "Auto (video)"; else -> "Rotate with phone" }
+        rotateBtn.text = "⟳ " + if (rotateMode == 0) "Rotate" else label
+        if (announce) { showIndicator(label, null); hideIndicatorSoon() }
     }
 
     private fun setLocked(lock: Boolean) {
@@ -414,8 +423,8 @@ class PlayerActivity : SecureActivity() {
             val uri = Storage.uriFor(f.location)
             p = if (f.encrypted) {
                 val factory = DataSource.Factory { EncryptedDataSource(this) }
-                builder().setMediaSourceFactory(DefaultMediaSourceFactory(factory)).build().also {
-                    it.setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(uri)))
+                builder().build().also {
+                    it.setMediaSource(ProgressiveMediaSource.Factory(factory, extractors()).createMediaSource(MediaItem.fromUri(uri)))
                 }
             } else {
                 builder().build().also { it.setMediaItem(MediaItem.fromUri(uri)) }
@@ -438,7 +447,7 @@ class PlayerActivity : SecureActivity() {
                     lower.contains(".mpd") -> setMimeType(MimeTypes.APPLICATION_MPD)
                 }
             }.build()
-            p = builder().setMediaSourceFactory(DefaultMediaSourceFactory(http)).build()
+            p = builder().setMediaSourceFactory(DefaultMediaSourceFactory(http, extractors())).build()
             p.setMediaItem(item)
         }
         p.addListener(object : Player.Listener {
@@ -447,7 +456,7 @@ class PlayerActivity : SecureActivity() {
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (rotateMode == 0) applyRotation()
+                if (rotateMode == 3) applyRotation()
             }
 
             override fun onPlaybackParametersChanged(params: PlaybackParameters) {
@@ -459,6 +468,8 @@ class PlayerActivity : SecureActivity() {
                 if (state == Player.STATE_ENDED) resumeKey?.let { prefs.edit().remove(it).apply() }
             }
         })
+        // Seek to the nearest keyframe: near-instant jumps instead of decoding to the exact frame.
+        p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
         view.player = p
         p.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
         p.prepare()
@@ -475,9 +486,21 @@ class PlayerActivity : SecureActivity() {
         applyRotation()
     }
 
-    private fun builder() = ExoPlayer.Builder(this)
+    private fun builder() = ExoPlayer.Builder(this, androidx.media3.exoplayer.DefaultRenderersFactory(this),
+        DefaultMediaSourceFactory(this, extractors()))
         .setSeekBackIncrementMs(10_000)
         .setSeekForwardIncrementMs(10_000)
+        .setLoadControl(
+            androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                // min buffer, max buffer, buffer needed to start, buffer needed after a stall/seek
+                .setBufferDurationsMs(15_000, 60_000, 700, 1_500)
+                .build()
+        )
+
+    /** Seek inside files that have no index (e.g. .ts from streams) by estimating from bitrate. */
+    private fun extractors() = androidx.media3.extractor.DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+        .setConstantBitrateSeekingAlwaysEnabled(true)
 
     private fun savePosition() {
         val p = player ?: return
