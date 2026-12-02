@@ -140,19 +140,20 @@ class PlayerActivity : SecureActivity() {
     }
 
     private fun buildOverlay(root: FrameLayout) {
-        // Centre indicator for seek / brightness / volume.
+        // Small, unobtrusive indicator in the top-right corner for seek / brightness / volume.
         indicator = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            background = pill()
-            setPadding(dp(22), dp(14), dp(22), dp(14))
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply { cornerRadius = dp(14).toFloat(); setColor(0x8C000000.toInt()) }
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             visibility = View.GONE
         }
-        indicatorText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 22f; gravity = Gravity.CENTER }
+        indicatorText = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; maxLines = 1 }
         indicatorBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         indicator.addView(indicatorText)
-        indicator.addView(indicatorBar, LinearLayout.LayoutParams(dp(160), dp(6)).apply { topMargin = dp(10) })
-        root.addView(indicator, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        indicator.addView(indicatorBar, LinearLayout.LayoutParams(dp(56), dp(4)).apply { marginStart = dp(8) })
+        root.addView(indicator, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END).apply { setMargins(0, dp(64), dp(16), 0) })
 
         // Top bar: title + Fit / Rotate / Lock (shown with the controls).
         topBar = LinearLayout(this).apply {
@@ -199,7 +200,7 @@ class PlayerActivity : SecureActivity() {
     }
 
     private val hideIndicator = Runnable { indicator.visibility = View.GONE }
-    private fun hideIndicatorSoon() { ui.removeCallbacks(hideIndicator); ui.postDelayed(hideIndicator, 600) }
+    private fun hideIndicatorSoon() { ui.removeCallbacks(hideIndicator); ui.postDelayed(hideIndicator, 400) }
 
     private fun applyFit(announce: Boolean) {
         val (mode, label) = when (fitMode) {
@@ -245,7 +246,7 @@ class PlayerActivity : SecureActivity() {
         val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
         val target = (p.currentPosition + ms).coerceIn(0, dur)
         p.seekTo(target)
-        showIndicator((if (ms >= 0) "⏩ +" else "⏪ −") + "${abs(ms) / 1000}s\n${fmt(target)}", percentOf(target))
+        showIndicator((if (ms >= 0) "⏩ " else "⏪ ") + "${abs(ms) / 1000}s · ${fmt(target)}", null)
         hideIndicatorSoon()
     }
 
@@ -272,7 +273,7 @@ class PlayerActivity : SecureActivity() {
         val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
         val nv = v.coerceIn(0, max)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, nv, 0)
-        showIndicator((if (nv == 0) "🔇 " else "🔊 ") + "$nv / $max", nv * 100 / max)
+        showIndicator((if (nv == 0) "🔇 " else "🔊 ") + "$nv", nv * 100 / max)
     }
 
     private fun fmt(ms: Long): String {
@@ -317,7 +318,7 @@ class PlayerActivity : SecureActivity() {
                 if (!p.isPlaying) return
                 holdingSpeed = true
                 p.playbackParameters = PlaybackParameters(2f)
-                showIndicator("⏩ 2× speed", null)
+                showIndicator("2×", null)
             }
         })
 
@@ -380,8 +381,7 @@ class PlayerActivity : SecureActivity() {
                             val delta = (dx / width * span).toLong()
                             seekTarget = (startPos + delta).coerceIn(0, if (dur > 0) dur else Long.MAX_VALUE)
                             val diff = seekTarget - startPos
-                            showIndicator((if (diff >= 0) "⏩ +" else "⏪ −") + fmt(abs(diff)) + "\n" + fmt(seekTarget) +
-                                (if (dur > 0) " / " + fmt(dur) else ""), percentOf(seekTarget))
+                            showIndicator((if (diff >= 0) "⏩ +" else "⏪ −") + fmt(abs(diff)) + " · " + fmt(seekTarget), null)
                         }
                         2 -> setBrightness(startBrightness - dy / (height * 0.8f))
                         3 -> {
