@@ -520,28 +520,41 @@ class BrowserActivity : SecureActivity() {
     }
 
     private fun linkMenu(link: String) {
-        val items = arrayOf("Open in new tab", "Open in private tab", "Copy link", "Share link", "Download link")
+        val incog = current?.incognito == true
+        val items = arrayOf("Open in background tab", "Open in new tab", "Open in private tab", "Copy link", "Share link", "Download link")
         AlertDialog.Builder(this).setTitle(link).setItems(items) { _, i ->
             when (i) {
-                0 -> newTab(link, false)
-                1 -> newTab(link, true)
-                2 -> copy(link)
-                3 -> { goingExternal(); startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), "Share")) }
-                4 -> confirmDownload(link, URLUtil.guessFileName(link, null, null), "application/octet-stream", false, null, current?.url)
+                0 -> openInBackground(link, incog)
+                1 -> newTab(link, incog)
+                2 -> newTab(link, true)
+                3 -> copy(link)
+                4 -> { goingExternal(); startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), "Share")) }
+                5 -> confirmDownload(link, URLUtil.guessFileName(link, null, null), "application/octet-stream", false, null, current?.url)
             }
         }.show()
     }
 
+    /** Loads the link in a new tab without leaving the current page. */
+    private fun openInBackground(link: String, incognito: Boolean) {
+        val t = newTab(link, incognito, select = false)
+        Snackbar.make(findViewById(R.id.main), "Opened in background tab", Snackbar.LENGTH_LONG)
+            .setAction("Switch") { if (t in tabs) selectTab(t) }
+            .show()
+    }
+
     private fun imageMenu(img: String, link: String?) {
-        val items = mutableListOf("Open image in new tab", "Save image", "Copy image link")
-        if (link != null) items += listOf("Open link in new tab", "Copy link")
+        val incog = current?.incognito == true
+        val items = mutableListOf("Open image in background tab", "Open image in new tab", "Save image", "Copy image link")
+        if (link != null) items += listOf("Open link in background tab", "Open link in new tab", "Copy link")
         AlertDialog.Builder(this).setItems(items.toTypedArray()) { _, i ->
-            when (i) {
-                0 -> newTab(img, false)
-                1 -> if (img.startsWith("http")) confirmDownload(img, URLUtil.guessFileName(img, null, "image/*"), "image/*", false, null, current?.url) else toast("Can't save this image")
-                2 -> copy(img)
-                3 -> link?.let { newTab(it, false) }
-                4 -> link?.let { copy(it) }
+            when (items[i]) {
+                "Open image in background tab" -> openInBackground(img, incog)
+                "Open image in new tab" -> newTab(img, incog)
+                "Save image" -> if (img.startsWith("http")) confirmDownload(img, URLUtil.guessFileName(img, null, "image/*"), "image/*", false, null, current?.url) else toast("Can't save this image")
+                "Copy image link" -> copy(img)
+                "Open link in background tab" -> link?.let { openInBackground(it, incog) }
+                "Open link in new tab" -> link?.let { newTab(it, incog) }
+                "Copy link" -> link?.let { copy(it) }
             }
         }.show()
     }
