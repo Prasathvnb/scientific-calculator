@@ -1091,10 +1091,12 @@ class BrowserActivity : SecureActivity() {
               function makeBtn(v){
                 if(v.__vdBtn) return;
                 var b=document.createElement('div');
-                b.textContent='⬇ Download';
-                b.style.cssText='position:fixed;z-index:2147483647;display:none;background:rgba(20,20,20,.78);color:#fff;'+
-                  'font:600 13px/1 sans-serif;padding:9px 12px;border-radius:18px;border:1px solid rgba(255,255,255,.4);'+
-                  'box-shadow:0 2px 6px rgba(0,0,0,.4);-webkit-user-select:none;user-select:none;pointer-events:auto;';
+                b.textContent='⬇';
+                b.setAttribute('aria-label','Download');
+                b.style.cssText='position:fixed;z-index:2147483647;display:none;width:32px;height:32px;'+
+                  'background:rgba(20,20,20,.6);color:#fff;font:700 17px/32px sans-serif;text-align:center;'+
+                  'border-radius:50%;border:1px solid rgba(255,255,255,.35);box-shadow:0 1px 4px rgba(0,0,0,.4);'+
+                  '-webkit-user-select:none;user-select:none;pointer-events:auto;';
                 var stop=function(e){e.stopPropagation(); if(e.stopImmediatePropagation) e.stopImmediatePropagation();};
                 ['pointerdown','pointerup','mousedown','mouseup','touchstart','touchend'].forEach(function(t){b.addEventListener(t,stop,true);});
                 b.addEventListener('click',function(e){
@@ -1115,8 +1117,8 @@ class BrowserActivity : SecureActivity() {
                   var vis=r.width>=120&&r.height>=60&&r.bottom>30&&r.top<innerHeight-30&&getComputedStyle(v).visibility!=='hidden';
                   b.style.display=vis?'block':'none';
                   if(vis){
-                    b.style.top=Math.max(6,r.top+10)+'px';
-                    b.style.left=Math.max(6,Math.min(innerWidth-b.offsetWidth-6,r.right-b.offsetWidth-10))+'px';
+                    b.style.top=Math.max(6,r.top+8)+'px';
+                    b.style.left=Math.max(6,Math.min(innerWidth-38,r.right-40))+'px';
                   }
                 });
               }
