@@ -238,6 +238,13 @@ class BrowserActivity : SecureActivity() {
         findViewById<ImageButton>(R.id.btnHome).setOnClickListener { navigate(prefs.homeUrl()) }
         findViewById<ImageButton>(R.id.btnRefresh).setOnClickListener { current?.webView?.reload() }
         findViewById<ImageButton>(R.id.btnDownloads).setOnClickListener { startActivity(Intent(this, DownloadsActivity::class.java)) }
+        findViewById<ImageButton>(R.id.btnNewTab).setOnClickListener {
+            newTab(prefs.homeUrl(), current?.incognito == true)
+            urlBar.requestFocus()
+            urlBar.setText("")
+            getSystemService(InputMethodManager::class.java).showSoftInput(urlBar, 0)
+        }
+        findViewById<ImageButton>(R.id.btnVault).setOnClickListener { startActivity(Intent(this, VaultActivity::class.java)) }
         fabVideo.setOnClickListener { showVideos() }
 
         swipe.setOnRefreshListener { current?.webView?.reload() }
@@ -1040,6 +1047,14 @@ class BrowserActivity : SecureActivity() {
 
     companion object {
         const val ACTION_OPEN_URL = "com.sci.calc.OPEN_URL"
+
+        /** Opens [url] in a new tab of the existing browser (used for "Open source page"). */
+        fun openUrl(ctx: android.content.Context, url: String) {
+            ctx.startActivity(
+                Intent(ctx, BrowserActivity::class.java).setAction(ACTION_OPEN_URL).setData(Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            )
+        }
         private const val DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
 

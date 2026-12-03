@@ -84,7 +84,8 @@ class DownloadsActivity : SecureActivity() {
             val opts = when (t.status) {
                 Status.RUNNING, Status.QUEUED -> arrayOf("Pause", "Cancel", "Copy link")
                 Status.PAUSED, Status.FAILED -> arrayOf(if (t.resumable) "Resume" else "Retry", "Cancel", "Copy link")
-                Status.DONE -> arrayOf("Open Locked folder", "Copy link", "Remove from list")
+                Status.DONE -> if (t.referer != null) arrayOf("Open source page", "Open Locked folder", "Copy link", "Remove from list")
+                    else arrayOf("Open Locked folder", "Copy link", "Remove from list")
                 Status.CANCELLED -> arrayOf("Restart", "Copy link", "Remove from list")
             }
             AlertDialog.Builder(this).setTitle(t.name).setItems(opts) { _, i ->
@@ -106,6 +107,7 @@ class DownloadsActivity : SecureActivity() {
                         }.setNegativeButton("Keep", null).show()
                     "Resume", "Retry", "Restart" -> DownloadService.start(this, t)
                     "Open Locked folder" -> startActivity(Intent(this, VaultActivity::class.java))
+                    "Open source page" -> t.referer?.let { com.sci.calc.browser.BrowserActivity.openUrl(this, it) }
                     "Copy link" -> getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("link", t.url))
                     "Remove from list" -> DownloadRegistry.remove(t)
                 }

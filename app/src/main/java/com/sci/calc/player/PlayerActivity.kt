@@ -81,6 +81,10 @@ class PlayerActivity : SecureActivity() {
     private var rotateMode = 0       // 0 Rotate with phone, 1 Landscape, 2 Portrait, 3 Auto (by video shape)
     private var resumeKey: String? = null
     private var holdingSpeed = false
+    private var playlist: List<com.sci.calc.data.VaultFile> = emptyList()
+
+    private fun isPlayable(f: com.sci.calc.data.VaultFile) =
+        f.mime.startsWith("video") || f.mime.startsWith("audio") || f.name.endsWith(".ts") || f.name.endsWith(".mp4")
 
     private val prefs by lazy { getSharedPreferences("player", Context.MODE_PRIVATE) }
 
@@ -241,14 +245,30 @@ class PlayerActivity : SecureActivity() {
 
     // ------------------------------------------------------------------ gesture actions
 
+    // Quick repeated taps add up (3 × double-tap = +30 s) and are sent as one seek.
+    private var pendingSeek = -1L
+    private var pendingDelta = 0L
+    private val commitSeek = Runnable {
+        if (pendingSeek >= 0) player?.seekTo(pendingSeek)
+        pendingSeek = -1L; pendingDelta = 0L
+        hideIndicatorSoon()
+    }
+
     private fun seekBy(ms: Long) {
         val p = player ?: return
         val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-        val target = (p.currentPosition + ms).coerceIn(0, dur)
-        p.seekTo(target)
-        showIndicator((if (ms >= 0) "⏩ " else "⏪ ") + "${abs(ms) / 1000}s · ${fmt(target)}", null)
-        hideIndicatorSoon()
+        val base = if (pendingSeek >= 0) pendingSeek else p.currentPosition
+        pendingSeek = (base + ms).coerceIn(0, dur)
+        pendingDelta += ms
+        showIndicator((if (pendingDelta >= 0) "⏩ " else "⏪ ") + "${abs(pendingDelta) / 1000}s · ${fmt(pendingSeek)}", null)
+        ui.removeCallbacks(hideIndicator)
+        ui.removeCallbacks(commitSeek)
+        ui.postDelayed(commitSeek, 350)
     }
+
+    /** Local files are fast enough to show the picture while swiping. */
+    private var isLocal = false
+    private var lastPreviewSeek = 0L
 
     private fun percentOf(pos: Long): Int? {
         val d = player?.duration ?: return null
@@ -358,10 +378,19 @@ class PlayerActivity : SecureActivity() {
                     val topControls = topBar.visibility == View.VISIBLE && ev.y < topBar.height
                     ignore = ev.x < edge || ev.x > width - edge || bottomControls || topControls
                 }
-                MotionEvent.ACTION_POINTER_DOWN -> ignore = true
-                MotionEvent.ACTION_MOVE -> if (!ignore && !holdingSpeed) {
+                MotionEvent.ACTION_POINTER_DOWN -> { ignore = true; mode = 0 }
+                MotionEvent.ACTION_MOVE -> if (!ignore) {
                     val dx = ev.x - downX
                     val dy = ev.y - downY
+                    // Finger held still (2× speed started), then moved: switch to swiping.
+                    if (holdingSpeed) {
+                        if (abs(dx) > slop * 2 || abs(dy) > slop * 2) {
+                            player?.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
+                            holdingSpeed = false
+                            downX = ev.x; downY = ev.y
+                        }
+                        return true
+                    }
                     if (mode == 0 && (abs(dx) > slop || abs(dy) > slop)) {
                         mode = if (abs(dx) > abs(dy)) 1 else if (downX < width / 2f) 2 else 3
                         startPos = player?.currentPosition ?: 0
@@ -382,6 +411,9 @@ class PlayerActivity : SecureActivity() {
                             seekTarget = (startPos + delta).coerceIn(0, if (dur > 0) dur else Long.MAX_VALUE)
                             val diff = seekTarget - startPos
                             showIndicator((if (diff >= 0) "⏩ +" else "⏪ −") + fmt(abs(diff)) + " · " + fmt(seekTarget), null)
+                            // Live preview for downloaded files (throttled so the decoder keeps up).
+                            val now = System.currentTimeMillis()
+                            if (isLocal && now - lastPreviewSeek > 250) { lastPreviewSeek = now; player?.seekTo(seekTarget) }
                         }
                         2 -> setBrightness(startBrightness - dy / (height * 0.8f))
                         3 -> {
@@ -417,18 +449,28 @@ class PlayerActivity : SecureActivity() {
         val fileId = intent.getLongExtra(EXTRA_FILE_ID, -1)
         val p: ExoPlayer
         if (fileId >= 0) {
-            val f = Db.get(this).file(fileId) ?: run { finish(); return }
-            titleView.text = f.name
-            resumeKey = "file_$fileId"
-            val uri = Storage.uriFor(f.location)
-            p = if (f.encrypted) {
-                val factory = DataSource.Factory { EncryptedDataSource(this) }
-                builder().build().also {
-                    it.setMediaSource(ProgressiveMediaSource.Factory(factory, extractors()).createMediaSource(MediaItem.fromUri(uri)))
-                }
-            } else {
-                builder().build().also { it.setMediaItem(MediaItem.fromUri(uri)) }
+            // Every playable file in the locked folder, so ⏮ / ⏭ move between them.
+            playlist = Db.get(this).files().filter { isPlayable(it) }
+            val startIndex = playlist.indexOfFirst { it.id == fileId }.takeIf { it >= 0 } ?: run {
+                val f = Db.get(this).file(fileId) ?: run { finish(); return }
+                playlist = listOf(f); 0
             }
+            isLocal = true
+            val encFactory = DataSource.Factory { EncryptedDataSource(this) }
+            val plainFactory = androidx.media3.datasource.DefaultDataSource.Factory(this)
+            val sources = playlist.map { f ->
+                val item = MediaItem.Builder().setUri(Storage.uriFor(f.location)).setMediaId(f.id.toString()).build()
+                ProgressiveMediaSource.Factory(if (f.encrypted) encFactory else plainFactory, extractors()).createMediaSource(item)
+            }
+            p = builder().build()
+            val f = playlist[startIndex]
+            resumeKey = "file_${f.id}"
+            titleView.text = f.name
+            val remembered = if (savedPos >= 0) savedPos else prefs.getLong(resumeKey!!, 0L)
+            p.setMediaSources(sources, startIndex, if (remembered > 5_000) remembered else 0L)
+            if (savedPos < 0 && remembered > 5_000) Toast.makeText(this, "Resumed from " + fmt(remembered), Toast.LENGTH_SHORT).show()
+            view.setShowNextButton(playlist.size > 1)
+            view.setShowPreviousButton(playlist.size > 1)
         } else {
             val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
             titleView.text = intent.getStringExtra(EXTRA_TITLE) ?: Uri.parse(url).lastPathSegment ?: "Video"
@@ -467,6 +509,17 @@ class PlayerActivity : SecureActivity() {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_ENDED) resumeKey?.let { prefs.edit().remove(it).apply() }
             }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val id = mediaItem?.mediaId?.toLongOrNull() ?: return
+                val f = playlist.firstOrNull { it.id == id } ?: return
+                // Remember where the previous video was, then continue the new one where it was left.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) { /* user pressed ⏮ / ⏭ */ }
+                resumeKey = "file_${f.id}"
+                titleView.text = f.name
+                val pos = prefs.getLong(resumeKey!!, 0L)
+                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && pos > 5_000) player?.seekTo(pos)
+            }
         })
         // Seek to the nearest keyframe: near-instant jumps instead of decoding to the exact frame.
         p.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC)
@@ -474,9 +527,9 @@ class PlayerActivity : SecureActivity() {
         p.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
         p.prepare()
 
-        // Continue where you stopped last time.
-        val remembered = resumeKey?.let { prefs.getLong(it, 0L) } ?: 0L
-        val start = if (savedPos >= 0) savedPos else remembered
+        // Continue where you stopped last time (locked-folder files handled above).
+        val remembered = if (fileId >= 0) 0L else resumeKey?.let { prefs.getLong(it, 0L) } ?: 0L
+        val start = if (fileId >= 0) 0L else if (savedPos >= 0) savedPos else remembered
         if (start > 5_000) {
             p.seekTo(start)
             if (savedPos < 0) Toast.makeText(this, "Resumed from " + fmt(start), Toast.LENGTH_SHORT).show()
@@ -494,15 +547,19 @@ class PlayerActivity : SecureActivity() {
             androidx.media3.exoplayer.DefaultLoadControl.Builder()
                 // min buffer, max buffer, buffer needed to start, buffer needed after a stall/seek
                 .setBufferDurationsMs(15_000, 60_000, 700, 1_500)
+                .setBackBuffer(30_000, true)
                 .build()
         )
 
     /** Seek inside files that have no index (e.g. .ts from streams) by estimating from bitrate. */
     private fun extractors() = androidx.media3.extractor.DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
-        .setConstantBitrateSeekingAlwaysEnabled(true)
 
     private fun savePosition() {
+        if (playlist.isNotEmpty()) {
+            val id = player?.currentMediaItem?.mediaId?.toLongOrNull()
+            if (id != null) resumeKey = "file_$id"
+        }
         val p = player ?: return
         val key = resumeKey ?: return
         val pos = p.currentPosition

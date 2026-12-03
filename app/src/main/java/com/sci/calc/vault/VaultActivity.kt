@@ -116,9 +116,12 @@ class VaultActivity : SecureActivity() {
     }
 
     private fun actions(f: VaultFile) {
-        val opts = arrayOf("Open", "Rename", "Export decrypted copy", "Delete")
-        AlertDialog.Builder(this).setTitle(f.name).setItems(opts) { _, i ->
+        val opts = mutableListOf("Open", "Rename", "Export decrypted copy", "Delete")
+        if (f.source != null) opts.add(1, "Open source page")
+        AlertDialog.Builder(this).setTitle(f.name).setItems(opts.toTypedArray()) { _, idx ->
+            val i = when (opts[idx]) { "Open" -> 0; "Rename" -> 1; "Export decrypted copy" -> 2; "Delete" -> 3; else -> 4 }
             when (i) {
+                4 -> f.source?.let { com.sci.calc.browser.BrowserActivity.openUrl(this, it) }
                 0 -> if (f.mime.startsWith("image")) showImage(f)
                 else startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_FILE_ID, f.id))
                 1 -> rename(f)

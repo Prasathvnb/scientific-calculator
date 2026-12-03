@@ -15,9 +15,10 @@ data class VaultFile(
     val size: Long,
     val encrypted: Boolean,
     val time: Long,
+    val source: String? = null,   // web page the file was downloaded from
 )
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", null, 1) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, url TEXT, time INTEGER)")
@@ -25,11 +26,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", nul
         db.execSQL("CREATE INDEX history_time ON history(time)")
         db.execSQL(
             "CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, mime TEXT, location TEXT, " +
-                "size INTEGER, encrypted INTEGER, time INTEGER)"
+                "size INTEGER, encrypted INTEGER, time INTEGER, source TEXT)"
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) db.execSQL("ALTER TABLE files ADD COLUMN source TEXT")
+    }
 
     // ---- bookmarks
     fun addBookmark(title: String, url: String) {
@@ -83,17 +86,17 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", nul
     }
 
     // ---- downloaded files
-    fun addFile(name: String, mime: String, location: String, size: Long, encrypted: Boolean): Long =
+    fun addFile(name: String, mime: String, location: String, size: Long, encrypted: Boolean, source: String? = null): Long =
         writableDatabase.insert("files", null, ContentValues().apply {
-            put("name", name); put("mime", mime); put("location", location)
+            put("name", name); put("mime", mime); put("location", location); put("source", source)
             put("size", size); put("encrypted", if (encrypted) 1 else 0); put("time", System.currentTimeMillis())
         })
 
     fun files(): List<VaultFile> {
         val out = ArrayList<VaultFile>()
-        readableDatabase.rawQuery("SELECT id,name,mime,location,size,encrypted,time FROM files ORDER BY time DESC", null).use { c ->
+        readableDatabase.rawQuery("SELECT id,name,mime,location,size,encrypted,time,source FROM files ORDER BY time DESC", null).use { c ->
             while (c.moveToNext()) out.add(
-                VaultFile(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1, c.getLong(6))
+                VaultFile(c.getLong(0), c.getString(1), c.getString(2), c.getString(3), c.getLong(4), c.getInt(5) == 1, c.getLong(6), c.getString(7))
             )
         }
         return out

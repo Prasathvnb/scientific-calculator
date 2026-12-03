@@ -65,16 +65,14 @@
                     android:src="@drawable/ic_qr" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/btnTabs"
+            <ImageButton
+                android:id="@+id/btnRefresh"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:layout_marginStart="4dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:gravity="center"
-                android:text="1"
-                android:textSize="14sp"
-                android:textStyle="bold" />
+                android:contentDescription="Reload"
+                android:src="@drawable/ic_refresh" />
 
             <ImageButton
                 android:id="@+id/btnMenu"
@@ -183,8 +181,20 @@
             <ImageButton android:id="@+id/btnBack" style="@style/BarButton" android:contentDescription="Back" android:src="@drawable/ic_back" />
             <ImageButton android:id="@+id/btnForward" style="@style/BarButton" android:contentDescription="Forward" android:src="@drawable/ic_forward" />
             <ImageButton android:id="@+id/btnHome" style="@style/BarButton" android:contentDescription="Home" android:src="@drawable/ic_home" />
-            <ImageButton android:id="@+id/btnRefresh" style="@style/BarButton" android:contentDescription="Reload" android:src="@drawable/ic_refresh" />
-            <ImageButton android:id="@+id/btnDownloads" style="@style/BarButton" android:contentDescription="Downloads" android:src="@drawable/ic_folder" />
+            <ImageButton android:id="@+id/btnNewTab" style="@style/BarButton" android:contentDescription="New tab" android:src="@drawable/ic_add" />
+            <TextView
+                android:id="@+id/btnTabs"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Switch tabs"
+                android:gravity="center"
+                android:text="1"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+            <ImageButton android:id="@+id/btnDownloads" style="@style/BarButton" android:contentDescription="Downloads" android:src="@drawable/ic_down_arrow" />
+            <ImageButton android:id="@+id/btnVault" style="@style/BarButton" android:contentDescription="Locked folder" android:src="@drawable/ic_folder_lock" />
         </LinearLayout>
     </LinearLayout>
 
