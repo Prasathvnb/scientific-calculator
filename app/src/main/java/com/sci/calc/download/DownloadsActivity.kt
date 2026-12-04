@@ -115,23 +115,71 @@ class DownloadsActivity : SecureActivity() {
         }
     }
 
-    private fun progressText(t: DownloadTask, size: String): String =
-        if (t.isHls) "${t.done}/${t.total.coerceAtLeast(0)} parts · $size" + (if (t.percent >= 0) " · ${t.percent}%" else "")
+    private fun progressText(t: DownloadTask, size: String): String {
+        val base = if (t.isHls) "${t.done}/${t.total.coerceAtLeast(0)} parts · $size" + (if (t.percent >= 0) " · ${t.percent}%" else "")
         else "$size" + (if (t.total > 0) " of " + Formatter.formatFileSize(this, t.total) else "") +
             (if (t.percent >= 0) " · ${t.percent}%" else "")
+        if (t.status != Status.RUNNING) return base
+        val bps = speeds[t.id]?.bps ?: return "$base\nMeasuring speed…"
+        return "$base\n⬇ " + Formatter.formatShortFileSize(this, bps.toLong()) + "/s" + (eta(t, bps)?.let { " · $it left" } ?: "")
+    }
+
+    // ---- per-download speed (measured from bytes received, smoothed) ----
+    private class Speed(var lastBytes: Long, var lastTime: Long, var bps: Double? = null)
+    private val speeds = HashMap<Long, Speed>()
+    private val ticker = android.os.Handler(android.os.Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            if (DownloadRegistry.tasks.any { it.status == Status.RUNNING }) refresh()
+            ticker.postDelayed(this, 1000)
+        }
+    }
+
+    private fun sampleSpeeds() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        for (t in DownloadRegistry.tasks) {
+            if (t.status != Status.RUNNING) { speeds.remove(t.id); continue }
+            val sp = speeds.getOrPut(t.id) { Speed(t.bytes, now) }
+            val dt = now - sp.lastTime
+            if (dt < 900) continue
+            val db = (t.bytes - sp.lastBytes).coerceAtLeast(0)
+            val instant = db * 1000.0 / dt
+            // Smooth it so stream downloads (which arrive in chunks) don't jump around.
+            sp.bps = sp.bps?.let { it * 0.7 + instant * 0.3 } ?: instant
+            sp.lastBytes = t.bytes; sp.lastTime = now
+        }
+    }
+
+    private fun eta(t: DownloadTask, bps: Double): String? {
+        if (bps < 1) return null
+        val remaining = when {
+            t.isHls && t.done > 0 && t.total > 0 -> t.bytes.toDouble() / t.done * (t.total - t.done)
+            !t.isHls && t.total > 0 -> (t.total - t.done).toDouble()
+            else -> return null
+        }
+        val sec = (remaining / bps).toLong()
+        return when {
+            sec < 60 -> "${sec}s"
+            sec < 3600 -> "${sec / 60} min"
+            else -> "${sec / 3600} h ${(sec % 3600) / 60} min"
+        }
+    }
 
     override fun onStart() {
         super.onStart()
         DownloadRegistry.addListener(listener)
         refresh()
+        ticker.post(tick)
     }
 
     override fun onStop() {
         DownloadRegistry.removeListener(listener)
+        ticker.removeCallbacks(tick)
         super.onStop()
     }
 
     private fun refresh() {
+        sampleSpeeds()
         adapter.clear()
         adapter.addAll(DownloadRegistry.tasks)
         empty.visibility = if (DownloadRegistry.tasks.isEmpty()) View.VISIBLE else View.GONE
