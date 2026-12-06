@@ -72,6 +72,9 @@ class PlayerActivity : SecureActivity() {
     private lateinit var fitBtn: TextView
     private lateinit var rotateBtn: TextView
     private lateinit var lockBtn: TextView
+    private lateinit var deleteBtn: TextView
+    private var resumeDialog: androidx.appcompat.app.AlertDialog? = null
+    private var askOnNextTransition = false
     private lateinit var unlockBtn: TextView
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val ui = Handler(Looper.getMainLooper())
@@ -179,7 +182,8 @@ class PlayerActivity : SecureActivity() {
             applyRotation(announce = true)
         }
         lockBtn = barButton("🔒 Lock") { setLocked(true) }
-        topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn)
+        deleteBtn = barButton("🗑") { confirmDelete() }.apply { visibility = View.GONE }
+        topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn); topBar.addView(deleteBtn)
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Unlock button (only while locked, appears on tap).
@@ -466,11 +470,11 @@ class PlayerActivity : SecureActivity() {
             val f = playlist[startIndex]
             resumeKey = "file_${f.id}"
             titleView.text = f.name
-            val remembered = if (savedPos >= 0) savedPos else prefs.getLong(resumeKey!!, 0L)
-            p.setMediaSources(sources, startIndex, if (remembered > 5_000) remembered else 0L)
-            if (savedPos < 0 && remembered > 5_000) Toast.makeText(this, "Resumed from " + fmt(remembered), Toast.LENGTH_SHORT).show()
+            // After a screen rotation continue silently; otherwise ask (below, once prepared).
+            p.setMediaSources(sources, startIndex, if (savedPos > 0) savedPos else 0L)
             view.setShowNextButton(playlist.size > 1)
             view.setShowPreviousButton(playlist.size > 1)
+            deleteBtn.visibility = View.VISIBLE
         } else {
             val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
             titleView.text = intent.getStringExtra(EXTRA_TITLE) ?: Uri.parse(url).lastPathSegment ?: "Video"
@@ -510,15 +514,26 @@ class PlayerActivity : SecureActivity() {
                 if (state == Player.STATE_ENDED) resumeKey?.let { prefs.edit().remove(it).apply() }
             }
 
+            override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+                // Leaving one video for another (⏮ / ⏭ or it finished): remember where it was left.
+                if (old.mediaItemIndex == new.mediaItemIndex) return
+                val oldId = old.mediaItem?.mediaId ?: return
+                val key = "file_$oldId"
+                if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) prefs.edit().remove(key).apply()
+                else if (old.positionMs > 5_000) prefs.edit().putLong(key, old.positionMs).apply()
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val id = mediaItem?.mediaId?.toLongOrNull() ?: return
                 val f = playlist.firstOrNull { it.id == id } ?: return
-                // Remember where the previous video was, then continue the new one where it was left.
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) { /* user pressed ⏮ / ⏭ */ }
                 resumeKey = "file_${f.id}"
                 titleView.text = f.name
+                val userMove = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || askOnNextTransition
+                askOnNextTransition = false
+                if (!userMove) return
                 val pos = prefs.getLong(resumeKey!!, 0L)
-                if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && pos > 5_000) player?.seekTo(pos)
+                if (pos > 5_000) askResume(pos)
             }
         })
         // Seek to the nearest keyframe: near-instant jumps instead of decoding to the exact frame.
@@ -527,16 +542,67 @@ class PlayerActivity : SecureActivity() {
         p.playbackParameters = PlaybackParameters(prefs.getFloat("speed", 1f))
         p.prepare()
 
-        // Continue where you stopped last time (locked-folder files handled above).
-        val remembered = if (fileId >= 0) 0L else resumeKey?.let { prefs.getLong(it, 0L) } ?: 0L
-        val start = if (fileId >= 0) 0L else if (savedPos >= 0) savedPos else remembered
-        if (start > 5_000) {
-            p.seekTo(start)
-            if (savedPos < 0) Toast.makeText(this, "Resumed from " + fmt(start), Toast.LENGTH_SHORT).show()
-        }
-        p.playWhenReady = true
         player = p
+        if (savedPos > 0 && fileId < 0) p.seekTo(savedPos)
+        p.playWhenReady = true
+        // Ask "Resume or start over?" if this video was left part-way (not after a rotation).
+        if (savedPos < 0) {
+            val remembered = resumeKey?.let { prefs.getLong(it, 0L) } ?: 0L
+            if (remembered > 5_000) askResume(remembered)
+        }
         applyRotation()
+    }
+
+    /** Pauses and asks whether to continue from [pos] or play from the beginning. */
+    private fun askResume(pos: Long) {
+        val p = player ?: return
+        val key = resumeKey
+        p.pause()
+        resumeDialog?.dismiss()
+        resumeDialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(titleView.text)
+            .setMessage("You stopped at ${fmt(pos)}.")
+            .setPositiveButton("Resume") { _, _ -> p.seekTo(pos); p.play() }
+            .setNegativeButton("Start over") { _, _ ->
+                key?.let { prefs.edit().remove(it).apply() }
+                p.seekTo(0); p.play()
+            }
+            .setOnCancelListener { p.seekTo(pos); p.play() }
+            .show()
+    }
+
+    /** Deletes the video that's playing (after confirming) and moves on to the next one. */
+    private fun confirmDelete() {
+        val p = player ?: return
+        val idx = p.currentMediaItemIndex
+        val id = p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val f = playlist.firstOrNull { it.id == id } ?: return
+        val wasPlaying = p.isPlaying
+        p.pause()
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Delete video?")
+            .setMessage("\"${f.name}\" will be permanently deleted.")
+            .setPositiveButton("Delete") { _, _ ->
+                Storage.delete(this, f)
+                Db.get(this).deleteFile(f.id)
+                prefs.edit().remove("file_${f.id}").apply()
+                playlist = playlist.filter { it.id != f.id }
+                if (playlist.isEmpty()) {
+                    Toast.makeText(this, "Deleted", Toast.LENGTH_SHORT).show()
+                    resumeKey = null
+                    finish()
+                    return@setPositiveButton
+                }
+                askOnNextTransition = true
+                p.play()   // the resume question (if any) pauses it again
+                p.removeMediaItem(idx)
+                view.setShowNextButton(playlist.size > 1)
+                view.setShowPreviousButton(playlist.size > 1)
+                Toast.makeText(this, "Deleted. Playing next video.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel") { _, _ -> if (wasPlaying) p.play() }
+            .setOnCancelListener { if (wasPlaying) p.play() }
+            .show()
     }
 
     private fun builder() = ExoPlayer.Builder(this, androidx.media3.exoplayer.DefaultRenderersFactory(this),
