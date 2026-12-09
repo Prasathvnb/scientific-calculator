@@ -73,6 +73,7 @@ class PlayerActivity : SecureActivity() {
     private lateinit var rotateBtn: TextView
     private lateinit var lockBtn: TextView
     private lateinit var deleteBtn: TextView
+    private lateinit var shareBtn: TextView
     private var resumeDialog: androidx.appcompat.app.AlertDialog? = null
     private var askOnNextTransition = false
     private lateinit var unlockBtn: TextView
@@ -183,7 +184,8 @@ class PlayerActivity : SecureActivity() {
         }
         lockBtn = barButton("🔒 Lock") { setLocked(true) }
         deleteBtn = barButton("🗑") { confirmDelete() }.apply { visibility = View.GONE }
-        topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn); topBar.addView(deleteBtn)
+        shareBtn = barButton("Share") { shareCurrent() }.apply { visibility = View.GONE }
+        topBar.addView(fitBtn); topBar.addView(rotateBtn); topBar.addView(lockBtn); topBar.addView(shareBtn); topBar.addView(deleteBtn)
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
 
         // Unlock button (only while locked, appears on tap).
@@ -475,6 +477,7 @@ class PlayerActivity : SecureActivity() {
             view.setShowNextButton(playlist.size > 1)
             view.setShowPreviousButton(playlist.size > 1)
             deleteBtn.visibility = View.VISIBLE
+            shareBtn.visibility = View.VISIBLE
         } else {
             val url = intent.getStringExtra(EXTRA_URL) ?: run { finish(); return }
             titleView.text = intent.getStringExtra(EXTRA_TITLE) ?: Uri.parse(url).lastPathSegment ?: "Video"
@@ -569,6 +572,15 @@ class PlayerActivity : SecureActivity() {
             }
             .setOnCancelListener { p.seekTo(pos); p.play() }
             .show()
+    }
+
+    /** Shares the video that's playing with another app. */
+    private fun shareCurrent() {
+        val p = player ?: return
+        val id = p.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val f = playlist.firstOrNull { it.id == id } ?: return
+        p.pause()
+        com.sci.calc.vault.VaultShare.share(this, f)
     }
 
     /** Deletes the video that's playing (after confirming) and moves on to the next one. */

@@ -30,6 +30,8 @@ class App : Application() {
         })
 
         AdBlocker.init(this)
+        // Remove temporary copies made for sharing (older than a few hours).
+        com.sci.calc.vault.VaultShare.cleanup(this)
         com.sci.calc.download.DownloadRegistry.init(this)
     }
 
