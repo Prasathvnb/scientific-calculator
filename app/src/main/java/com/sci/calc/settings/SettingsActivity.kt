@@ -127,6 +127,21 @@ class SettingsActivity : SecureActivity() {
                 refreshSummaries()
                 toast(if (Storage.hasMemoryCard(requireContext())) "Using memory card" else "No memory card found — using phone storage")
             }
+            click("crash_report") {
+                val ctx = requireContext()
+                val report = com.sci.calc.CrashLog.read(ctx)
+                if (report == null) { toast("No crash recorded"); return@click }
+                AlertDialog.Builder(ctx).setTitle("Last crash report")
+                    .setMessage(report.take(3000))
+                    .setPositiveButton("Share") { _, _ ->
+                        (activity as? SettingsActivity)?.external()
+                        startActivity(Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, report), "Share crash report"))
+                    }
+                    .setNeutralButton("Delete") { _, _ -> com.sci.calc.CrashLog.clear(ctx); refreshSummaries() }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
             // Apply a new "downloads at the same time" value to downloads already waiting.
             findPreference<Preference>("max_downloads")?.setOnPreferenceChangeListener { _, _ ->
                 view?.post {
@@ -144,6 +159,8 @@ class SettingsActivity : SecureActivity() {
         private fun refreshSummaries() {
             findPreference<Preference>("download_folder")?.summary = Storage.describeTarget(requireContext())
             findPreference<Preference>("update_blocklist")?.summary = "${AdBlocker.size} domains blocked"
+            findPreference<Preference>("crash_report")?.summary =
+                if (com.sci.calc.CrashLog.read(requireContext()) != null) "A crash was recorded. Tap to view or share." else "No crash recorded"
         }
 
         private fun click(key: String, action: () -> Unit) {

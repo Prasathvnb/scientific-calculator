@@ -46,4 +46,7 @@
         <Preference app:key="download_folder_reset" app:title="Use private app folder on memory card" app:iconSpaceReserved="false"
             app:summary="Recommended. Hidden from gallery and file managers. Note: removed if the app is uninstalled." />
     </PreferenceCategory>
+    <PreferenceCategory app:title="Help" app:iconSpaceReserved="false">
+        <Preference app:key="crash_report" app:title="Last crash report" app:iconSpaceReserved="false" />
+    </PreferenceCategory>
 </PreferenceScreen>

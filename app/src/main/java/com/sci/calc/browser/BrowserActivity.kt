@@ -383,6 +383,35 @@ class BrowserActivity : SecureActivity() {
         showUrl()
     }
 
+    /** Replaces a tab whose web engine crashed with a fresh one at the same place and page. */
+    private fun recoverTab(old: Tab) {
+        val idx = tabs.indexOf(old)
+        if (idx < 0) return
+        val wasCurrent = old == current
+        val url = pageUrls[old] ?: old.url
+        if (wasCurrent && customView != null) {
+            customView?.let { fullscreen.removeView(it) }
+            fullscreen.visibility = View.GONE
+            customView = null
+            customViewCallback = null
+            WindowCompat.getInsetsController(window, window.decorView).show(WindowInsetsCompat.Type.systemBars())
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        tabs.remove(old)
+        pageUrls.remove(old); pageHosts.remove(old)
+        (old.webView.parent as? ViewGroup)?.removeView(old.webView)
+        runCatching { old.webView.destroy() }
+        if (wasCurrent) current = null
+        val fresh = newTab(url.takeIf { it.startsWith("http") } ?: prefs.homeUrl(), old.incognito, select = false)
+        tabs.remove(fresh); tabs.add(idx, fresh)
+        fresh.title = old.title
+        if (wasCurrent) {
+            selectTab(fresh)
+            Snackbar.make(findViewById(R.id.main), "The page stopped working and was reloaded", Snackbar.LENGTH_LONG).show()
+        }
+        tabsBtn.text = tabs.size.toString()
+    }
+
     private fun closeTab(t: Tab) {
         val idx = tabs.indexOf(t)
         tabs.remove(t)
@@ -849,6 +878,15 @@ class BrowserActivity : SecureActivity() {
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
             if (tab == current) showUrl()
+        }
+
+        /**
+         * The web engine's renderer crashed or was killed (often during video playback).
+         * Without this, Android closes the whole app. Rebuild the tab and reload instead.
+         */
+        override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            runCatching { recoverTab(tab) }
+            return true
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
