@@ -18,7 +18,7 @@ data class VaultFile(
     val source: String? = null,   // web page the file was downloaded from
 )
 
-class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", null, 2) {
+class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, url TEXT, time INTEGER)")
@@ -26,12 +26,13 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", nul
         db.execSQL("CREATE INDEX history_time ON history(time)")
         db.execSQL(
             "CREATE TABLE files(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, mime TEXT, location TEXT, " +
-                "size INTEGER, encrypted INTEGER, time INTEGER, source TEXT)"
+                "size INTEGER, encrypted INTEGER, time INTEGER, source TEXT, url TEXT)"
         )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) db.execSQL("ALTER TABLE files ADD COLUMN source TEXT")
+        if (oldVersion < 3) db.execSQL("ALTER TABLE files ADD COLUMN url TEXT")
     }
 
     // ---- bookmarks
@@ -86,9 +87,10 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", nul
     }
 
     // ---- downloaded files
-    fun addFile(name: String, mime: String, location: String, size: Long, encrypted: Boolean, source: String? = null): Long =
+    fun addFile(name: String, mime: String, location: String, size: Long, encrypted: Boolean, source: String? = null, url: String? = null): Long =
         writableDatabase.insert("files", null, ContentValues().apply {
             put("name", name); put("mime", mime); put("location", location); put("source", source)
+            put("url", url?.let { urlKey(it) })
             put("size", size); put("encrypted", if (encrypted) 1 else 0); put("time", System.currentTimeMillis())
         })
 
@@ -102,12 +104,29 @@ class Db private constructor(ctx: Context) : SQLiteOpenHelper(ctx, "app.db", nul
         return out
     }
 
+    /**
+     * A file already downloaded from the same link, or with the same name from the same page.
+     * Links are compared without their "?…" part, since sites add changing tokens there.
+     */
+    fun findDuplicate(url: String, name: String, source: String?): VaultFile? {
+        val key = urlKey(url)
+        val ids = ArrayList<Long>()
+        readableDatabase.rawQuery(
+            "SELECT id FROM files WHERE url=? OR (source IS NOT NULL AND source=? AND name=?) ORDER BY time DESC LIMIT 1",
+            arrayOf(key, source ?: "\u0000", name)
+        ).use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+        return ids.firstOrNull()?.let { file(it) }
+    }
+
     fun file(id: Long): VaultFile? = files().firstOrNull { it.id == id }
     fun renameFile(id: Long, name: String) =
         writableDatabase.update("files", ContentValues().apply { put("name", name) }, "id=?", arrayOf(id.toString()))
     fun deleteFile(id: Long) = writableDatabase.delete("files", "id=?", arrayOf(id.toString()))
 
     companion object {
+        fun urlKey(url: String): String = url.substringBefore('#').substringBefore('?').lowercase()
+            .removePrefix("https://").removePrefix("http://")
+
         @Volatile private var inst: Db? = null
         fun get(ctx: Context): Db = inst ?: synchronized(this) { inst ?: Db(ctx.applicationContext).also { inst = it } }
     }

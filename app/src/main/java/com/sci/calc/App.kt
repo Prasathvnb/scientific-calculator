@@ -31,6 +31,7 @@ class App : Application() {
         })
 
         AdBlocker.init(this)
+        runCatching { com.sci.calc.net.Unblock.apply(this) }
         // Remove temporary copies made for sharing (older than a few hours).
         com.sci.calc.vault.VaultShare.cleanup(this)
         com.sci.calc.download.DownloadRegistry.init(this)

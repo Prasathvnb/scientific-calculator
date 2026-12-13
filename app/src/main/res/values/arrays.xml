@@ -32,4 +32,14 @@
         <item>4</item>
         <item>5</item>
     </string-array>
+    <string-array name="unblock">
+        <item>Off</item>
+        <item>Secure DNS (free)</item>
+        <item>Custom proxy</item>
+    </string-array>
+    <string-array name="unblock_values">
+        <item>off</item>
+        <item>dns</item>
+        <item>proxy</item>
+    </string-array>
 </resources>

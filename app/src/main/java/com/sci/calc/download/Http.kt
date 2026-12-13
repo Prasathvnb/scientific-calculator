@@ -20,7 +20,8 @@ object Http {
     fun open(url: String, task: DownloadTask, range: String? = null): HttpURLConnection {
         var current = url
         repeat(8) {
-            val c = URL(current).openConnection() as HttpURLConnection
+            // Goes through "Unblock sites" (Secure DNS / custom proxy) when it's on.
+            val c = URL(current).openConnection(com.sci.calc.net.Unblock.javaProxy()) as HttpURLConnection
             c.instanceFollowRedirects = false
             c.connectTimeout = 20_000
             c.readTimeout = 30_000

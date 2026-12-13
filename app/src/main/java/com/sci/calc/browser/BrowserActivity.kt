@@ -460,6 +460,10 @@ class BrowserActivity : SecureActivity() {
         val host = Uri.parse(t.url).host.orEmpty()
         pm.menu.findItem(R.id.m_bookmark).title = if (db.isBookmarked(t.url)) "Remove bookmark" else "Add bookmark"
         pm.menu.findItem(R.id.m_desktop).isChecked = t.desktop
+        pm.menu.findItem(R.id.m_unblock).apply {
+            isChecked = com.sci.calc.net.Unblock.active
+            title = "Unblock sites" + if (com.sci.calc.net.Unblock.active) " (" + com.sci.calc.net.Unblock.label + ")" else ""
+        }
         pm.menu.findItem(R.id.m_adsite).apply {
             isVisible = prefs.adBlock && host.isNotEmpty()
             isChecked = host !in prefs.whitelist
@@ -479,6 +483,15 @@ class BrowserActivity : SecureActivity() {
                 R.id.m_vault -> startActivity(Intent(this, VaultActivity::class.java))
                 R.id.m_videos -> showVideos()
                 R.id.m_find -> openFind()
+                R.id.m_unblock -> {
+                    // Quick switch: Off <-> Secure DNS (keeps a custom proxy if one is chosen in Settings).
+                    val sp = prefs.sp
+                    val now = prefs.unblockMode
+                    sp.edit().putString("unblock_mode", if (now == "off") "dns" else "off").apply()
+                    com.sci.calc.net.Unblock.apply(this)
+                    toast("Unblock sites: " + com.sci.calc.net.Unblock.label)
+                    t.webView.reload()
+                }
                 R.id.m_desktop -> { t.desktop = !t.desktop; applySettings(t); t.webView.reload() }
                 R.id.m_adsite -> {
                     val wl = prefs.whitelist.toMutableSet()
@@ -638,7 +651,50 @@ class BrowserActivity : SecureActivity() {
         "OGG", "OPUS" -> "audio/ogg"; else -> "video/mp4"
     }
 
+    /** Checks for an earlier copy of this download first, then asks for the file name. */
     private fun confirmDownload(url: String, name: String, mime: String, hls: Boolean, ua: String?, referer: String?) {
+        val key = Db.urlKey(url)
+        val cleanName = com.sci.calc.vault.Storage.safeName(name)
+        // 1. Already downloading / paused / failed in the Downloads list?
+        val running = DownloadRegistry.tasks.firstOrNull {
+            it.status != com.sci.calc.download.Status.CANCELLED && it.status != com.sci.calc.download.Status.DONE &&
+                (Db.urlKey(it.url) == key || (referer != null && it.referer == referer && it.name.substringBeforeLast('.') == cleanName.substringBeforeLast('.')))
+        }
+        if (running != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Already in Downloads")
+                .setMessage("\"${running.name}\" is already " + when (running.status) {
+                    com.sci.calc.download.Status.RUNNING, com.sci.calc.download.Status.QUEUED -> "downloading."
+                    com.sci.calc.download.Status.PAUSED -> "paused. You can resume it from Downloads."
+                    else -> "in the list (failed). You can resume it from Downloads."
+                })
+                .setPositiveButton("Show downloads") { _, _ -> startActivity(Intent(this, DownloadsActivity::class.java)) }
+                .setNeutralButton("Download again") { _, _ -> askDownloadName(url, name, mime, hls, ua, referer) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        // 2. Already in the Locked folder?
+        val existing = db.findDuplicate(url, cleanName, referer)
+        if (existing != null) {
+            AlertDialog.Builder(this)
+                .setTitle("Already downloaded")
+                .setMessage("\"${existing.name}\" was downloaded " +
+                    android.text.format.DateUtils.getRelativeTimeSpanString(existing.time) + " and is in the Locked folder.")
+                .setPositiveButton("Open") { _, _ ->
+                    if (existing.mime.startsWith("video") || existing.mime.startsWith("audio") || existing.name.endsWith(".ts"))
+                        startActivity(Intent(this, PlayerActivity::class.java).putExtra(PlayerActivity.EXTRA_FILE_ID, existing.id))
+                    else startActivity(Intent(this, VaultActivity::class.java))
+                }
+                .setNeutralButton("Download again") { _, _ -> askDownloadName(url, name, mime, hls, ua, referer) }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        askDownloadName(url, name, mime, hls, ua, referer)
+    }
+
+    private fun askDownloadName(url: String, name: String, mime: String, hls: Boolean, ua: String?, referer: String?) {
         val input = EditText(this).apply { setText(name); setSelection(0, name.substringBeforeLast('.').length) }
         val pad = (20 * resources.displayMetrics.density).toInt()
         val box = FrameLayout(this).apply { setPadding(pad, pad / 2, pad, 0); addView(input) }

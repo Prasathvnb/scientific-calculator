@@ -81,7 +81,7 @@ class DownloadService : Service() {
         while (true) {
             try {
                 if (task.isHls) runHls(task) else runDirect(task)
-                Db.get(this).addFile(task.name, task.mime, task.location!!, task.bytes, task.encrypted, task.referer)
+                Db.get(this).addFile(task.name, task.mime, task.location!!, task.bytes, task.encrypted, task.referer, task.url)
                 task.status = Status.DONE
                 break
             } catch (e: InterruptedException) {

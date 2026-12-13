@@ -26,6 +26,17 @@
         <SwitchPreferenceCompat app:key="save_history" app:title="Save browsing history" app:iconSpaceReserved="false" app:defaultValue="true" />
     </PreferenceCategory>
 
+    <PreferenceCategory app:title="Unblock sites" app:iconSpaceReserved="false">
+        <ListPreference app:key="unblock_mode" app:title="Mode" app:iconSpaceReserved="false"
+            app:defaultValue="off" app:entries="@array/unblock" app:entryValues="@array/unblock_values"
+            app:useSimpleSummaryProvider="true" />
+        <EditTextPreference app:key="custom_proxy" app:title="Custom proxy address" app:iconSpaceReserved="false"
+            app:dialogMessage="From your proxy / VPN provider, e.g.\nsocks5://12.34.56.78:1080\nhttp://proxy.example.com:8080"
+            app:useSimpleSummaryProvider="true" />
+        <Preference app:key="unblock_help" app:title="How it works" app:iconSpaceReserved="false"
+            app:summary="Secure DNS (free) opens most sites blocked by your network's DNS. It does not hide your IP address. Some sites use stronger blocks; for those use a custom proxy." />
+    </PreferenceCategory>
+
     <PreferenceCategory app:title="Ad blocker &amp; privacy" app:iconSpaceReserved="false">
         <SwitchPreferenceCompat app:key="adblock" app:title="Block ads and trackers" app:iconSpaceReserved="false" app:defaultValue="true" />
         <Preference app:key="update_blocklist" app:title="Update block lists now" app:iconSpaceReserved="false" />

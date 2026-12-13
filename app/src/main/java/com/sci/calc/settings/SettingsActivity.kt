@@ -142,6 +142,19 @@ class SettingsActivity : SecureActivity() {
                     .setNegativeButton("Close", null)
                     .show()
             }
+            // Turn "Unblock sites" on/off as soon as it changes.
+            listOf("unblock_mode", "custom_proxy").forEach { key ->
+                findPreference<Preference>(key)?.setOnPreferenceChangeListener { _, _ ->
+                    view?.post {
+                        val ctx = requireContext()
+                        com.sci.calc.net.Unblock.apply(ctx)
+                        if (Prefs(ctx).unblockMode == "proxy" && Prefs(ctx).customProxy.isNullOrBlank())
+                            toast("Enter your custom proxy address first")
+                        else toast("Unblock sites: " + com.sci.calc.net.Unblock.label + ". Reload the page.")
+                    }
+                    true
+                }
+            }
             // Apply a new "downloads at the same time" value to downloads already waiting.
             findPreference<Preference>("max_downloads")?.setOnPreferenceChangeListener { _, _ ->
                 view?.post {

@@ -20,6 +20,8 @@ class Prefs(ctx: Context) {
     val encryptDownloads get() = sp.getBoolean("encrypt_downloads", true)
     val textZoom get() = sp.getString("text_zoom", "100")?.toIntOrNull() ?: 100
     val maxDownloads get() = (sp.getString("max_downloads", "2")?.toIntOrNull() ?: 2).coerceIn(1, 5)
+    val unblockMode get() = sp.getString("unblock_mode", "off") ?: "off"
+    val customProxy get() = sp.getString("custom_proxy", "")?.trim()
     val saveHistory get() = sp.getBoolean("save_history", true)
 
     var downloadTree: String?
